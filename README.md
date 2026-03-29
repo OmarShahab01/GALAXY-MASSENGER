@@ -5,31 +5,46 @@ Production-grade real-time messaging platform built with NestJS, WebSocket, Post
 ## Features
 
 ### MVP (Phase 1)
-- **User System**: Registration, login, profile management
+
+- **User System**: Registration, login, profile management, JWT + refresh rotation
 - **1-to-1 Chat**: Private conversations with instant delivery
-- **Real-time Updates**: Live message delivery via WebSocket
-- **Online/Offline Presence**: Track user availability
+- **Real-time Updates**: Live message delivery via WebSocket (Socket.io)
+- **Online/Offline Presence**: Track user availability via Redis
 - **Typing Indicators**: See when someone is typing
 - **Read Receipts**: Mark messages as read
 
+### Production-Grade Features (Built-in)
+
+- **Structured Logging**: Winston JSON logs for audit trail
+- **Metrics & Monitoring**: Prometheus metrics endpoint (`/metrics`)
+- **Distributed Tracing**: OpenTelemetry with Jaeger/Zipkin export
+- **Security Headers**: Helmet.js (HSTS, CSP, XSS protection)
+- **Request Auditing**: Audit middleware logs all HTTP requests
+- **Rate Limiting**: Configurable per-endpoint throttling
+- **Health Checks**: `/api/v1/health` endpoint for monitoring
+
 ### Phase 2 (Planned)
-- Group chats
+
+- Group chats (backend ready, needs UI)
 - File upload (images, documents)
-- Message search
-- Message pagination
-- Push notifications
-- End-to-end encryption
-- Voice/video calls
+- Message search (PostgreSQL full-text)
+- Message reactions
+- Message editing/deletion
+- Push notifications (FCM/APNs)
+- End-to-end encryption (Signal Protocol)
+- Voice/video calls (WebRTC)
 
 ## Architecture
 
 ### Clean Architecture
+
 - **Domain Layer**: Entities, repository interfaces
 - **Application Layer**: Services, DTOs, use cases
 - **Infrastructure Layer**: TypeORM, Redis, Socket.io
 - **Presentation Layer**: Controllers, Gateways, filters
 
 ### Key Design Patterns
+
 - Repository pattern for data persistence abstraction
 - Event-driven architecture for real-time
 - CQRS for complex queries
@@ -38,16 +53,22 @@ Production-grade real-time messaging platform built with NestJS, WebSocket, Post
 
 ## Tech Stack
 
-| Component | Technology |
-|-----------|------------|
-| Backend | NestJS (TypeScript) |
-| Database | PostgreSQL |
-| Cache/Realtime | Redis |
-| Realtime Transport | Socket.io |
-| Auth | JWT + Refresh Tokens |
-| Hashing | bcrypt |
-| Validation | class-validator |
-| API Docs | Swagger |
+| Component          | Technology                            |
+| ------------------ | ------------------------------------- |
+| Backend            | NestJS (TypeScript)                   |
+| Database           | PostgreSQL (TypeORM)                  |
+| Cache/Realtime     | Redis (PubSub, presence)              |
+| Realtime Transport | Socket.io                             |
+| Auth               | JWT + Refresh Tokens (Passport.js)    |
+| Hashing            | bcrypt (12 rounds)                    |
+| Validation         | class-validator                       |
+| API Docs           | Swagger / OpenAPI                     |
+| Logging            | Winston (structured JSON)             |
+| Metrics            | Prometheus (prom-client)              |
+| Tracing            | OpenTelemetry SDK (Jaeger/Zipkin)     |
+| Security           | Helmet.js (HSTS, CSP, XSS protection) |
+| Container          | Docker + Docker Compose               |
+| Orchestration      | Kubernetes (manifests included)       |
 
 ## Quick Start
 
@@ -146,29 +167,29 @@ http://localhost:3000/api/v1
 
 ### Authentication
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/auth/register` | Register a new user |
-| POST | `/auth/login` | Login user |
-| POST | `/auth/refresh` | Refresh access token |
+| Method | Endpoint         | Description          |
+| ------ | ---------------- | -------------------- |
+| POST   | `/auth/register` | Register a new user  |
+| POST   | `/auth/login`    | Login user           |
+| POST   | `/auth/refresh`  | Refresh access token |
 
 ### Users
 
-| Method | Endpoint | Authentication | Description |
-|--------|----------|----------------|-------------|
-| GET | `/users/:id` | Required | Get user profile |
-| GET | `/users/search/:username` | Required | Search users by username |
+| Method | Endpoint                  | Authentication | Description              |
+| ------ | ------------------------- | -------------- | ------------------------ |
+| GET    | `/users/:id`              | Required       | Get user profile         |
+| GET    | `/users/search/:username` | Required       | Search users by username |
 
 ### Chats
 
-| Method | Endpoint | Authentication | Description |
-|--------|----------|----------------|-------------|
-| POST | `/chats` | Required | Create a new chat |
-| GET | `/chats` | Required | Get user's chats |
-| GET | `/chats/:chatId` | Required | Get chat details |
-| POST | `/chats/:chatId/messages` | Required | Send message |
-| GET | `/chats/:chatId/messages` | Required | Get messages (paginated) |
-| POST | `/chats/:chatId/read` | Required | Mark messages as read |
+| Method | Endpoint                  | Authentication | Description              |
+| ------ | ------------------------- | -------------- | ------------------------ |
+| POST   | `/chats`                  | Required       | Create a new chat        |
+| GET    | `/chats`                  | Required       | Get user's chats         |
+| GET    | `/chats/:chatId`          | Required       | Get chat details         |
+| POST   | `/chats/:chatId/messages` | Required       | Send message             |
+| GET    | `/chats/:chatId/messages` | Required       | Get messages (paginated) |
+| POST   | `/chats/:chatId/read`     | Required       | Mark messages as read    |
 
 ## WebSocket Events
 
@@ -177,32 +198,32 @@ Connect to: `ws://localhost:3000/ws`
 **Authentication**: Send token in handshake
 
 ```javascript
-const socket = io('ws://localhost:3000/ws', {
-  auth: { token: 'your-jwt-token' }
+const socket = io("ws://localhost:3000/ws", {
+  auth: { token: "your-jwt-token" },
 });
 ```
 
 ### Client → Server
 
-| Event | Payload | Description |
-|-------|---------|-------------|
-| `join-chat` | `{ chatId: string }` | Join a chat room |
-| `leave-chat` | `{ chatId: string }` | Leave a chat room |
-| `send-message` | `{ chatId: string, content: string }` | Send a message |
-| `typing-start` | `{ chatId: string }` | Start typing indicator |
-| `typing-stop` | `{ chatId: string }` | Stop typing indicator |
-| `mark-read` | `{ chatId: string, messageId?: string }` | Mark as read |
+| Event          | Payload                                  | Description            |
+| -------------- | ---------------------------------------- | ---------------------- |
+| `join-chat`    | `{ chatId: string }`                     | Join a chat room       |
+| `leave-chat`   | `{ chatId: string }`                     | Leave a chat room      |
+| `send-message` | `{ chatId: string, content: string }`    | Send a message         |
+| `typing-start` | `{ chatId: string }`                     | Start typing indicator |
+| `typing-stop`  | `{ chatId: string }`                     | Stop typing indicator  |
+| `mark-read`    | `{ chatId: string, messageId?: string }` | Mark as read           |
 
 ### Server → Client
 
-| Event | Payload | Description |
-|-------|---------|-------------|
-| `new-message` | `MessageDto` | New message received |
-| `message-sent` | `MessageDto` | Your message confirmed |
-| `typing-start` | `{ chatId, userId, username }` | Someone typing |
-| `typing-stop` | `{ chatId, userId }` | Typing stopped |
-| `messages-read` | `{ chatId, userId, messageId }` | Messages read |
-| `user-online` | `{ userId, isOnline }` | User status changed |
+| Event           | Payload                         | Description            |
+| --------------- | ------------------------------- | ---------------------- |
+| `new-message`   | `MessageDto`                    | New message received   |
+| `message-sent`  | `MessageDto`                    | Your message confirmed |
+| `typing-start`  | `{ chatId, userId, username }`  | Someone typing         |
+| `typing-stop`   | `{ chatId, userId }`            | Typing stopped         |
+| `messages-read` | `{ chatId, userId, messageId }` | Messages read          |
+| `user-online`   | `{ userId, isOnline }`          | User status changed    |
 
 ## Database Schema
 
@@ -234,8 +255,8 @@ See `database/schema.sql` for complete schema including:
 
 ```typescript
 // In production, enable Redis adapter
-import { createAdapter } from '@socket.io/redis-adapter';
-const pubClient = new Redis({ host: 'redis', port: 6379 });
+import { createAdapter } from "@socket.io/redis-adapter";
+const pubClient = new Redis({ host: "redis", port: 6379 });
 const subClient = pubClient.duplicate();
 io.adapter(createAdapter(pubClient, subClient));
 ```
@@ -293,18 +314,21 @@ For file/media delivery:
 ## Performance Optimizations
 
 ### Database
+
 - Indexes on all foreign keys and query filters
 - Connection pooling
 - Archival strategy for old messages
 - Partitioning for large tables by date
 
 ### Redis
+
 - TTL on all cache entries
 - Pipeline for batch operations
 - Connection reuse
 - Proper memory management
 
 ### API
+
 - Response caching where appropriate
 - Pagination on all list endpoints
 - Compression (gzip/brotli)
@@ -313,6 +337,7 @@ For file/media delivery:
 ## Monitoring & Observability
 
 ### Recommended
+
 - Application metrics (Prometheus)
 - Distributed tracing (OpenTelemetry)
 - Structured logging (Winston/Pino)
@@ -323,6 +348,7 @@ For file/media delivery:
 ## Development Guidelines
 
 ### Code Style
+
 ```bash
 # Format code
 npm run format
@@ -332,6 +358,7 @@ npm run lint
 ```
 
 ### Database Migrations
+
 ```bash
 # Generate migration after entity changes
 npm run migration:generate

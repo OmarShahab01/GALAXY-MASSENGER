@@ -3,19 +3,21 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
-} from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In } from 'typeorm';
-import { v4 as uuidv4 } from 'uuid';
-import { ChatEntity } from '../../entities/chat.entity';
-import { ChatMemberEntity } from '../../entities/chat-member.entity';
-import { MessageEntity } from '../../entities/message.entity';
-import { UserEntity } from '../../entities/user.entity';
-import { ChatDto, ChatParticipantDto, MessageDto } from './dto/chat.dto';
-import { CreateChatDto } from './dto/create-chat.dto';
-import { SendMessageDto } from './dto/send-message.dto';
-import { GetMessagesDto } from './dto/get-messages.dto';
-import { UsersService } from '../users/users.service';
+} from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
+import { ChatEntity, ChatType } from "../../entities/chat.entity";
+import {
+  ChatMemberEntity,
+  MemberRole,
+} from "../../entities/chat-member.entity";
+import { MessageEntity } from "../../entities/message.entity";
+import { UserEntity } from "../../entities/user.entity";
+import { ChatDto, ChatParticipantDto, MessageDto } from "./dto/chat.dto";
+import { CreateChatDto } from "./dto/create-chat.dto";
+import { SendMessageDto } from "./dto/send-message.dto";
+import { GetMessagesDto } from "./dto/get-messages.dto";
+import { UsersService } from "../users/users.service";
 
 @Injectable()
 export class ChatService {
@@ -29,7 +31,6 @@ export class ChatService {
     @InjectRepository(UserEntity)
     private userRepository: Repository<UserEntity>,
     private usersService: UsersService,
-    private dataSource: DataSource,
   ) {}
 
   async createChat(userId: string, participantsDto: any[]): Promise<ChatDto> {
@@ -37,7 +38,7 @@ export class ChatService {
 
     if (participantIds.length < 1 || participantIds.length > 100) {
       throw new BadRequestException(
-        'Chat must have between 1 and 100 participants',
+        "Chat must have between 1 and 100 participants",
       );
     }
 
@@ -47,97 +48,79 @@ export class ChatService {
     ]);
 
     if (users.length !== participantIds.length + 1) {
-      throw new BadRequestException(
-        'One or more participants not found',
-      );
+      throw new BadRequestException("One or more participants not found");
     }
 
-    const chatType =
-      participantIds.length === 1 ? 'private' : ('group' as any);
+    const chatType: ChatType =
+      participantIds.length === 1 ? ChatType.PRIVATE : ChatType.GROUP;
 
     const chat = this.chatRepository.create({
       type: chatType,
     });
 
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
+    const now = new Date();
 
-    try {
-      await queryRunner.manager.save(chat);
+    // Use transaction
+    await this.chatMemberRepository.manager.transaction(
+      async (entityManager: Repository<ChatMemberEntity>["manager"]) => {
+        // Save chat
+        await entityManager.save(chat);
 
-      const now = new Date();
-
-      // Add creator as owner/participant
-      const creatorMember = this.chatMemberRepository.create({
-        chatId: chat.id,
-        userId,
-        role: chatType === 'group' ? 'owner' : 'member',
-        joinedAt: now,
-      });
-
-      await queryRunner.manager.save(creatorMember);
-
-      // Add other participants
-      for (const participantId of participantIds) {
-        const member = this.chatMemberRepository.create({
+        // Add creator as owner/participant
+        const creatorMember = this.chatMemberRepository.create({
           chatId: chat.id,
-          userId: participantId,
-          role: chatType === 'group' ? 'member' : undefined,
+          userId,
+          role:
+            chatType === ChatType.GROUP ? MemberRole.OWNER : MemberRole.MEMBER,
           joinedAt: now,
         });
-        await queryRunner.manager.save(member);
-      }
 
-      await queryRunner.commitTransaction();
-      await queryRunner.release();
+        await entityManager.save(creatorMember);
 
-      return this.toChatDto(chat, [userId, ...participantIds]);
-    } catch (error) {
-      await queryRunner.rollbackTransaction();
-      await queryRunner.release();
-      throw error;
-    }
+        // Add other participants
+        for (const participantId of participantIds) {
+          const member = this.chatMemberRepository.create({
+            chatId: chat.id,
+            userId: participantId,
+            role: chatType === ChatType.GROUP ? MemberRole.MEMBER : undefined,
+            joinedAt: now,
+          });
+          await entityManager.save(member);
+        }
+      },
+    );
+
+    return this.toChatDto(chat);
   }
 
   async getUserChats(
     userId: string,
-    type?: 'private' | 'group',
+    type?: "private" | "group",
   ): Promise<ChatDto[]> {
     const memberships = await this.chatMemberRepository
-      .createQueryBuilder('member')
-      .innerJoin('member.chat', 'chat')
-      .leftJoinAndSelect('chat.messages', 'messages')
-      .where('member.userId = :userId', { userId })
-      .andWhere('member.leftAt IS NULL')
-      .andWhere(type ? 'chat.type = :type' : '', { type })
-      .orderBy('chat.createdAt', 'DESC')
+      .createQueryBuilder("member")
+      .innerJoin("member.chat", "chat")
+      .leftJoinAndSelect("chat.members", "chatMembers")
+      .leftJoinAndSelect("chatMembers.user", "chatMemberUser")
+      .where("member.userId = :userId", { userId })
+      .andWhere("member.leftAt IS NULL")
+      .andWhere(type ? "chat.type = :type" : "", { type })
+      .orderBy("chat.createdAt", "DESC")
       .limit(100)
       .getMany();
 
     const chats = memberships.map((member) => member.chat);
-    const allUserIds = chats.flatMap((chat) =>
-      chat.members?.map((m: any) => m.userId) || [],
-    );
-
-    const users = await this.usersService.findByIds([...new Set(allUserIds)]);
-
-    return chats.map((chat) =>
-      this.toChatDto(chat, memberships[0]?.members?.map((m: any) => m.userId) || []),
-    );
+    return chats.map((chat) => this.toChatDto(chat));
   }
 
-  async getChat(
-    chatId: string,
-    userId: string,
-  ): Promise<ChatDto | null> {
+  async getChat(chatId: string, userId: string): Promise<ChatDto | null> {
     const membership = await this.chatMemberRepository.findOne({
       where: {
         chatId,
         userId,
         leftAt: null,
       },
-      relations: ['chat', 'chat.members', 'chat.members.user'],
+      relations: ["chat", "chat.members", "chat.members.user"],
     });
 
     if (!membership) {
@@ -145,7 +128,7 @@ export class ChatService {
     }
 
     const userIds = membership.chat.members?.map((m) => m.userId) || [];
-    return this.toChatDto(membership.chat, userIds);
+    return this.toChatDto(membership.chat);
   }
 
   async sendMessage(
@@ -162,14 +145,14 @@ export class ChatService {
     });
 
     if (!membership) {
-      throw new ForbiddenException('Not a member of this chat');
+      throw new ForbiddenException("Not a member of this chat");
     }
 
     const message = this.messageRepository.create({
       chatId,
       senderId,
       content: sendMessageDto.content,
-      messageType: sendMessageDto.messageType || 'text',
+      messageType: sendMessageDto.messageType || "text",
       fileUrl: sendMessageDto.fileUrl || null,
       fileName: sendMessageDto.fileName || null,
       fileSize: sendMessageDto.fileSize || null,
@@ -183,7 +166,7 @@ export class ChatService {
       .createQueryBuilder()
       .update(ChatEntity)
       .set({ lastMessageId: message.id })
-      .where('id = :id', { id: chatId })
+      .where("id = :id", { id: chatId })
       .execute();
 
     return this.toMessageDto(message);
@@ -203,16 +186,16 @@ export class ChatService {
     });
 
     if (!membership) {
-      throw new ForbiddenException('Not a member of this chat');
+      throw new ForbiddenException("Not a member of this chat");
     }
 
     const limit = getMessagesDto.limit || 50;
     const offset = getMessagesDto.offset || 0;
 
     const [messages, total] = await this.messageRepository
-      .createQueryBuilder('message')
-      .where('message.chatId = :chatId', { chatId })
-      .orderBy('message.createdAt', 'DESC')
+      .createQueryBuilder("message")
+      .where("message.chatId = :chatId", { chatId })
+      .orderBy("message.createdAt", "DESC")
       .limit(limit + 1)
       .offset(offset)
       .getManyAndCount();
@@ -225,22 +208,23 @@ export class ChatService {
     const senders = await this.usersService.findByIds(senderIds);
     const senderMap = new Map(senders.map((s) => [s.id, s]));
 
-    const messageDtos = paginatedMessages
-      .reverse()
-      .map((message) => {
-        const dto = this.toMessageDto(message);
+    const messageDtos = paginatedMessages.reverse().map((message) => {
+      const dto = this.toMessageDto(message);
+      const sender = senderMap.get(message.senderId);
+      if (sender) {
         dto.sender = {
-          id: senderMap.get(message.senderId).id,
-          email: senderMap.get(message.senderId).email,
-          username: senderMap.get(message.senderId).username,
-          firstName: senderMap.get(message.senderId).firstName,
-          lastName: senderMap.get(message.senderId).lastName,
-          avatarUrl: senderMap.get(message.senderId).avatarUrl,
-          isOnline: senderMap.get(message.senderId).isOnline,
-          lastSeen: senderMap.get(message.senderId).lastSeen,
+          id: sender.id,
+          email: sender.email,
+          username: sender.username,
+          firstName: sender.firstName,
+          lastName: sender.lastName,
+          avatarUrl: sender.avatarUrl,
+          isOnline: sender.isOnline,
+          lastSeen: sender.lastSeen,
         };
-        return dto;
-      });
+      }
+      return dto;
+    });
 
     return {
       messages: messageDtos,
@@ -262,7 +246,7 @@ export class ChatService {
     });
 
     if (!membership) {
-      throw new ForbiddenException('Not a member of this chat');
+      throw new ForbiddenException("Not a member of this chat");
     }
 
     const query = this.messageRepository
@@ -272,12 +256,12 @@ export class ChatService {
         isRead: true,
         readAt: new Date(),
       })
-      .where('chatId = :chatId', { chatId })
-      .andWhere('senderId != :userId', { userId })
-      .andWhere('isRead = :isRead', { isRead: false });
+      .where("chatId = :chatId", { chatId })
+      .andWhere("senderId != :userId", { userId })
+      .andWhere("isRead = :isRead", { isRead: false });
 
     if (messageId) {
-      query.andWhere('id = :messageId', { messageId });
+      query.andWhere("id = :messageId", { messageId });
     }
 
     await query.execute();
@@ -285,13 +269,10 @@ export class ChatService {
     return { success: true };
   }
 
-  private async toChatDto(
-    chat: ChatEntity,
-    memberUserIds: string[],
-  ): Promise<ChatDto> {
+  private async toChatDto(chat: ChatEntity): Promise<ChatDto> {
     const members = await this.chatMemberRepository.find({
       where: { chatId: chat.id, leftAt: null },
-      relations: ['user'],
+      relations: ["user"],
     });
 
     const dto = new ChatDto();
@@ -321,7 +302,7 @@ export class ChatService {
     if (chat.lastMessageId) {
       const lastMessage = await this.messageRepository.findOne({
         where: { id: chat.lastMessageId },
-        relations: ['sender'],
+        relations: ["sender"],
       });
       if (lastMessage) {
         dto.lastMessage = this.toMessageDto(lastMessage);

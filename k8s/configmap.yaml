@@ -1,0 +1,122 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: galaxy-messenger-config
+  namespace: galaxy-messenger
+data:
+  NODE_ENV: "production"
+  PORT: "3000"
+  DB_HOST: "postgres-service"
+  DB_PORT: "5432"
+  DB_NAME: "galaxy_messenger"
+  REDIS_HOST: "redis-service"
+  REDIS_PORT: "6379"
+  JWT_EXPIRES_IN: "15m"
+  JWT_REFRESH_EXPIRES_IN: "7d"
+  RATE_LIMIT_WINDOW: "60000"
+  RATE_LIMIT_MAX: "100"
+  CORS_ORIGIN: "*"
+  OTEL_ENABLED: "true"
+  OTEL_SERVICE_NAME: "galaxy-messenger"
+  OTEL_EXPORTER_TYPE: "jaeger"
+  OTEL_EXPORTER_JAEGER_ENDPOINT: "http://jaeger-collector.default.svc.cluster.local:14268/api/traces"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-config
+  namespace: galaxy-messenger
+data:
+  nginx.conf: |
+    events {
+        worker_connections 1024;
+    }
+
+    http {
+        # Security headers
+        proxy_hide_header X-Powered-By;
+        more_clear_headers Server;
+
+        # Gzip compression
+        gzip on;
+        gzip_vary on;
+        gzip_min_length 1024;
+        gzip_types
+          text/plain
+          text/css
+          text/xml
+          text/javascript
+          application/javascript
+          application/xml+rss
+          application/json;
+
+        # Upstream to NestJS app
+        upstream nestjs_app {
+            least_conn;
+            server galaxy-messenger-service.galaxy-messenger.svc.cluster.local:3000 max_fails=3 fail_timeout=30s;
+            keepalive 32;
+        }
+
+        server {
+            listen 80;
+            server_name _;
+
+            # Redirect all HTTP to HTTPS
+            return 301 https://$server_name$request_uri;
+        }
+
+        server {
+            listen 443 ssl http2;
+            server_name _;
+
+            # SSL Configuration
+            ssl_certificate /etc/nginx/ssl/tls.crt;
+            ssl_certificate_key /etc/nginx/ssl/tls.key;
+            ssl_protocols TLSv1.2 TLSv1.3;
+            ssl_ciphers ECDHE-RSA-AES256-GCM-SHA512:DHE-RSA-AES256-GCM-SHA512:ECDHE-RSA-AES256-SHA384;
+            ssl_prefer_server_ciphers off;
+            ssl_session_timeout 1d;
+            ssl_session_cache shared:SSL:50m;
+            ssl_session_tickets off;
+
+            # HSTS
+            add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+
+            # Security headers
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-Frame-Options "DENY" always;
+            add_header X-XSS-Protection "1; mode=block" always;
+            add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:" always;
+
+            client_max_body_size 10M;
+            proxy_buffering off;
+
+            location / {
+                proxy_pass http://nestjs_app;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection "upgrade";
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_set_header X-Forwarded-Host $host;
+                proxy_read_timeout 3600s;
+                proxy_send_timeout 3600s;
+            }
+
+            # Metrics endpoint for Prometheus (exposed without auth for scraper)
+            location /metrics {
+                proxy_pass http://nestjs_app;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+            }
+
+            # Health check
+            location /api/v1/health {
+                proxy_pass http://nestjs_app;
+                access_log off;
+            }
+        }
+    }
