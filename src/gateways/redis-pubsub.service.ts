@@ -1,15 +1,15 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { Redis } from 'ioredis';
-import { redisConfig } from '../config/redis.config';
+import { Injectable, OnModuleInit, OnModuleDestroy } from "@nestjs/common";
+import { Redis } from "ioredis";
+import { redisConfig } from "../config/redis.config";
 
 @Injectable()
 export class RedisPubSub implements OnModuleInit, OnModuleDestroy {
-  private readonly redis: Redis;
+  public readonly redis: Redis;
   private readonly prefix: string;
 
   constructor() {
     this.redis = new Redis(redisConfig);
-    this.prefix = 'galaxy:';
+    this.prefix = "galaxy:";
   }
 
   async onModuleInit() {
@@ -21,23 +21,29 @@ export class RedisPubSub implements OnModuleInit, OnModuleDestroy {
   }
 
   async publish(channel: string, message: any): Promise<number> {
-    return this.redis.publish(`${this.prefix}${channel}`, JSON.stringify(message));
+    return this.redis.publish(
+      `${this.prefix}${channel}`,
+      JSON.stringify(message),
+    );
   }
 
-  async subscribe(channel: string, callback: (message: any) => void): Promise<void> {
+  async subscribe(
+    channel: string,
+    callback: (message: any) => void,
+  ): Promise<void> {
     await this.redis.subscribe(`${this.prefix}${channel}`, (err, count) => {
       if (err) {
-        console.error('Redis subscription error:', err);
+        console.error("Redis subscription error:", err);
         return;
       }
     });
 
-    this.redis.on('message', (channelName, message) => {
+    this.redis.on("message", (channelName, message) => {
       if (channelName === `${this.prefix}${channel}`) {
         try {
           callback(JSON.parse(message));
         } catch (error) {
-          console.error('Failed to parse Redis message:', error);
+          console.error("Failed to parse Redis message:", error);
         }
       }
     });
@@ -54,13 +60,16 @@ export class RedisPubSub implements OnModuleInit, OnModuleDestroy {
     await this.redis.expire(key, 3600); // 1 hour TTL
     await this.redis.set(
       `${this.prefix}user:${userId}:status`,
-      'online',
-      'EX',
+      "online",
+      "EX",
       3600,
     );
   }
 
-  async removeUserConnection(userId: string, connectionId: string): Promise<void> {
+  async removeUserConnection(
+    userId: string,
+    connectionId: string,
+  ): Promise<void> {
     const key = `${this.prefix}user:${userId}:connections`;
     await this.redis.srem(key, connectionId);
   }
@@ -79,7 +88,7 @@ export class RedisPubSub implements OnModuleInit, OnModuleDestroy {
   async getOnlineUsers(): Promise<string[]> {
     const cursor = await this.redis.scan(
       0,
-      'MATCH',
+      "MATCH",
       `${this.prefix}user:*:status`,
     );
     const keys = cursor[1] as string[];
@@ -87,8 +96,8 @@ export class RedisPubSub implements OnModuleInit, OnModuleDestroy {
 
     for (const key of keys) {
       const status = await this.redis.get(key);
-      if (status === 'online') {
-        const userId = key.split(':')[2];
+      if (status === "online") {
+        const userId = key.split(":")[2];
         const hasConnections = await this.hasUserConnections(userId);
         if (hasConnections) {
           onlineUsers.push(userId);
@@ -113,7 +122,8 @@ export class RedisPubSub implements OnModuleInit, OnModuleDestroy {
   }
 
   async set(key: string, value: any, ttl?: number): Promise<void> {
-    const serialized = typeof value === 'string' ? value : JSON.stringify(value);
+    const serialized =
+      typeof value === "string" ? value : JSON.stringify(value);
     if (ttl) {
       await this.redis.setex(key, ttl, serialized);
     } else {
